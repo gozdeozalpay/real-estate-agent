@@ -9,7 +9,8 @@ from vector_db_2 import retriever
 llm = OllamaLLM(model="llama3")
 
 # 3. Create a prompt template
-template = """Answer the user's question based only on the following context:
+template = """Answer the user's question based only on the following context.
+If the answer is not contained in the context, say you don't know.
 
 Context:
 {context}

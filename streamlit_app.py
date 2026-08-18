@@ -3,7 +3,7 @@ from langchain_ollama import OllamaLLM
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.runnables import RunnablePassthrough
-from vector_db import retriever
+from vector_db_2 import retriever
 
 # Page Configuration
 st.set_page_config(page_title="Dubai Real Estate Assistant", page_icon="🏡")
@@ -15,7 +15,8 @@ st.write("Ask questions about the Dubai real estate market based on your local d
 def load_rag_chain():
     llm = OllamaLLM(model="llama3")
     
-    template = """Answer the user's question based only on the following context:
+    template = """Answer the user's question based only on the following context.
+    If the answer is not contained in the context, say you don't know.
 
     Context:
     {context}

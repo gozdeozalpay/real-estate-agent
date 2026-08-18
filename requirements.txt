@@ -1,0 +1,14 @@
+langchain-core==1.5.3
+langchain-ollama==1.1.0
+langchain-chroma==1.1.0
+langchain-huggingface==1.2.2
+langchain-text-splitters==1.1.2
+sentence-transformers==5.7.0
+chromadb==1.5.9
+unstructured[pdf]==0.25.2
+streamlit==1.61.1
+
+# Offline evaluation (evaluate_rag.py)
+ragas==0.4.3
+datasets==5.0.1
+pandas==3.0.5

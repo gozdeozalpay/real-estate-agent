@@ -25,8 +25,8 @@ def ingest_data():
     collection.upsert(ids=ids, documents=contents, embeddings=precomputed_embeddings)
     print("Ingestion complete. Database updated.")
 
-# OPTIONAL: Uncomment the line below ONLY when you are explicitly updating your source data text file
-ingest_data()
+if __name__ == "__main__":
+    ingest_data()
 
 # --- THIS PART RUNS ON IMPORT FOR APP.PY ---
 # It just connects to what's already saved on disk without re-running ingestion

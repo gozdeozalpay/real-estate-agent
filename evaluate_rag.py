@@ -51,7 +51,8 @@ JUDGE_TEMPERATURE = 0
 RAG_MODEL = "llama3"
 EMBEDDING_MODEL = "all-minilm:l6-v2"
 
-RAG_PROMPT_TEMPLATE = """Answer the user's question based only on the following context:
+RAG_PROMPT_TEMPLATE = """Answer the user's question based only on the following context.
+If the answer is not contained in the context, say you don't know.
 
 Context:
 {context}
