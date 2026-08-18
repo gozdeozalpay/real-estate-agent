@@ -3,7 +3,7 @@ from langchain_ollama import OllamaLLM
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.runnables import RunnablePassthrough
-from vector_db import retriever
+from vector_db_2 import retriever
 
 # Page Configuration
 st.set_page_config(page_title="Dubai Real Estate Assistant", page_icon="🏡")
