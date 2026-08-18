@@ -15,7 +15,8 @@ st.write("Ask questions about the Dubai real estate market based on your local d
 def load_rag_chain():
     llm = OllamaLLM(model="llama3")
     
-    template = """Answer the user's question based only on the following context:
+    template = """Answer the user's question based only on the following context.
+    If the answer is not contained in the context, say you don't know.
 
     Context:
     {context}
