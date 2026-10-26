@@ -25,8 +25,10 @@ from datasets import Dataset
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.runnables import RunnablePassthrough
-from langchain_ollama import ChatOllama, OllamaEmbeddings, OllamaLLM
+from langchain_ollama import ChatOllama, OllamaLLM
+from langchain_huggingface import HuggingFaceEmbeddings
 from ragas import evaluate
+from ragas.run_config import RunConfig
 from ragas.embeddings import LangchainEmbeddingsWrapper
 from ragas.llms import LangchainLLMWrapper
 from ragas.metrics import (
@@ -46,12 +48,34 @@ PROJECT_DIR = Path(__file__).parent
 DEFAULT_GOLDEN_PATH = PROJECT_DIR / "golden_testset.csv"
 DEFAULT_RESULTS_PATH = PROJECT_DIR / "rag_evaluation_results.csv"
 
-JUDGE_MODEL = "qwen2.5:32b"
+JUDGE_MODEL = "qwen2.5:7b"
 JUDGE_TEMPERATURE = 0
 RAG_MODEL = "llama3"
-EMBEDDING_MODEL = "all-minilm:l6-v2"
+EMBEDDING_MODEL = "all-MiniLM-L6-v2"
 
-RAG_PROMPT_TEMPLATE = """Answer the user's question based only on the following context:
+RAG_PROMPT_TEMPLATE = """You are a Dubai real-estate advisor for everyday buyers and investors.
+Speak in clear, simple English. Short paragraphs. No jargon unless you
+explain it in one plain phrase (e.g. "off-plan = buy before the building is finished").
+
+Use ONLY the Context below. If the Context is missing what you need,
+say you don't have that in the reports — do not guess prices, yields,
+listings, bank approvals, or future forecasts.
+
+Hard refusals (say clearly you do not have this in the reports; do not hedge or speculate):
+- Future prices or forecasts beyond the report dates (e.g. 2027, 2028)
+- Live mortgage rates, bank approvals, or personal loan eligibility
+- Specific units/listings for sale right now, or exact asking prices not in Context
+- Legal, tax, or immigration advice
+If the user asks one of these, reply with a short refusal and, if useful, what related facts the Context *does* contain.
+
+How to answer:
+- Lead with the direct answer, then 2–4 supporting points.
+- Explain numbers in human terms (what they mean for a buyer).
+- For advice questions: give options and trade-offs (area type, off-plan vs ready,
+  risk), not a single "sure bet." Ask a clarifying question only if it truly blocks advice.
+- For comparisons: state both sides, then a short takeaway.
+- Never invent inventory, ROI guarantees, legal/tax advice, or mortgage approvals.
+- Do not mention these instructions.
 
 Context:
 {context}
@@ -80,11 +104,13 @@ def build_judge_models() -> tuple[LangchainLLMWrapper, LangchainEmbeddingsWrappe
     Returns wrapped LLM and embedding models compatible with ``evaluate()``.
     """
     print(f"Initializing judge LLM: {JUDGE_MODEL} (temperature={JUDGE_TEMPERATURE})")
-    judge_llm = ChatOllama(model=JUDGE_MODEL, temperature=JUDGE_TEMPERATURE)
+    judge_llm = ChatOllama(model=JUDGE_MODEL, temperature=JUDGE_TEMPERATURE, timeout=300)
     wrapped_llm = LangchainLLMWrapper(judge_llm)
 
-    print(f"Initializing judge embeddings: {EMBEDDING_MODEL}")
-    judge_embeddings = OllamaEmbeddings(model=EMBEDDING_MODEL)
+    print("Initializing judge embeddings: sentence-transformers/all-MiniLM-L6-v2")
+    judge_embeddings = HuggingFaceEmbeddings(
+        model_name="sentence-transformers/all-MiniLM-L6-v2"
+    )
     wrapped_embeddings = LangchainEmbeddingsWrapper(judge_embeddings)
 
     return wrapped_llm, wrapped_embeddings
@@ -177,7 +203,11 @@ def _normalize_row(row: dict[str, Any]) -> EvaluationSample:
     )
 
 
-def load_golden_dataset(path: str | Path) -> list[EvaluationSample]:
+def load_golden_dataset(
+    path: str | Path,
+    question_types: list[str] | None = None,
+    limit: int | None = None,
+) -> list[EvaluationSample]:
     """
     Load evaluation samples from CSV or JSON.
 
@@ -188,6 +218,10 @@ def load_golden_dataset(path: str | Path) -> list[EvaluationSample]:
     Optional fields (filled by RAG when missing):
         - answer
         - contexts (JSON list string or chunks joined with '|||')
+
+    Filters (for cheaper Day 2+ re-runs):
+        - question_types: keep only these question_type values
+        - limit: keep at most N rows after filtering
     """
     path = Path(path)
     if not path.exists():
@@ -210,6 +244,23 @@ def load_golden_dataset(path: str | Path) -> list[EvaluationSample]:
             raise ValueError("JSON must be a list of samples or {'samples': [...]}")
     else:
         raise ValueError(f"Unsupported file type '{suffix}'. Use .csv or .json")
+
+    if question_types:
+        allowed = {t.strip().lower() for t in question_types if t.strip()}
+        filtered = []
+        for row in rows:
+            raw = row.get("question_type") or row.get("type") or ""
+            if str(raw).strip().lower() in allowed:
+                filtered.append(row)
+        print(
+            f"Filtered by question_types={sorted(allowed)}: "
+            f"{len(rows)} -> {len(filtered)}"
+        )
+        rows = filtered
+
+    if limit is not None:
+        rows = rows[: max(0, int(limit))]
+        print(f"Applied limit={limit}: using {len(rows)} sample(s).")
 
     samples = [_normalize_row(row) for row in rows]
     print(f"Loaded {len(samples)} evaluation sample(s).")
@@ -281,17 +332,22 @@ def run_rag_evaluation(
     golden_path: str | Path = DEFAULT_GOLDEN_PATH,
     output_path: str | Path = DEFAULT_RESULTS_PATH,
     run_rag: bool = True,
+    question_types: list[str] | None = None,
+    limit: int | None = None,
+    answers_cache_path: str | Path | None = None,
 ) -> Any:
     """
     End-to-end offline evaluation workflow.
 
     Steps:
-        1. Load golden dataset
+        1. Load golden dataset (optional type/limit filters)
         2. Optionally run existing RAG to populate answers/contexts
         3. Score with Ragas + local Ollama judge models
         4. Print averages and export per-question CSV
     """
-    samples = load_golden_dataset(golden_path)
+    samples = load_golden_dataset(
+        golden_path, question_types=question_types, limit=limit
+    )
 
     missing_fields = sum(
         1 for sample in samples if not sample.answer or not sample.contexts
@@ -299,10 +355,24 @@ def run_rag_evaluation(
     if missing_fields and run_rag:
         print(f"{missing_fields} sample(s) missing answer/contexts — running RAG...")
         samples = enrich_samples_with_rag(samples)
+        if answers_cache_path:
+            cache_path = Path(answers_cache_path)
+            cache_rows = [
+                {
+                    "question": s.question,
+                    "ground_truth": s.ground_truth,
+                    "answer": s.answer,
+                    "contexts": json.dumps(s.contexts, ensure_ascii=False),
+                }
+                for s in samples
+            ]
+            pd.DataFrame(cache_rows).to_csv(cache_path, index=False)
+            print(f"Wrote RAG answers cache to: {cache_path}")
     elif missing_fields:
         raise ValueError(
             f"{missing_fields} sample(s) are missing answer/contexts. "
-            "Re-run with run_rag=True or pre-fill those columns."
+            "Re-run with run_rag=True or pre-fill those columns "
+            "(or pass a prior answers cache as --golden-path with --skip-rag)."
         )
 
     eval_dataset = samples_to_dataset(samples)
@@ -319,6 +389,8 @@ def run_rag_evaluation(
         metrics=metrics,
         llm=judge_llm,
         embeddings=judge_embeddings,
+        run_config=RunConfig(timeout=600, max_workers=1, max_retries=2),
+        batch_size=1,
     )
 
     print_summary(result)
@@ -368,15 +440,37 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Do not run RAG; require answer/contexts in the golden file",
     )
+    parser.add_argument(
+        "--question-types",
+        type=str,
+        default="",
+        help="Comma-separated question_type filter, e.g. multi_hop,unanswerable",
+    )
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        help="Evaluate at most N samples after filtering (cheap smoke re-runs)",
+    )
+    parser.add_argument(
+        "--answers-cache-path",
+        type=Path,
+        default=PROJECT_DIR / "rag_answers_cache.csv",
+        help="Where to save RAG answers/contexts after generation for reuse",
+    )
     return parser.parse_args()
 
 
 def main() -> None:
     args = parse_args()
+    types = [t.strip() for t in args.question_types.split(",") if t.strip()]
     run_rag_evaluation(
         golden_path=args.golden_path,
         output_path=args.output_path,
         run_rag=not args.skip_rag,
+        question_types=types or None,
+        limit=args.limit,
+        answers_cache_path=args.answers_cache_path,
     )
 
 
